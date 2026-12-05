@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: gitintel-backend
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: PROVIDER
+        value: gemini
+      - key: MODEL_NAME
+        value: gemini-3.5-flash-lite
+      - key: CORS_ORIGINS
+        value: https://gitintel-alpha.vercel.app,http://localhost:3000
+      - key: CACHE_MAX_ENTRIES
+        value: "200"
+      - key: CACHE_TTL
+        value: "21600"
