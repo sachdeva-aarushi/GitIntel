@@ -1,20 +1,23 @@
 import os
+import re
+import sys
 import time
 import requests
 from typing import List, Dict, Optional, Any
+from urllib.parse import urlparse, parse_qs
 from dotenv import load_dotenv
 from utils.cache import global_cache
 
-# Load .env from project root (two levels up from backend/services/)
 load_dotenv(os.path.join(os.path.dirname(__file__), '..', '..', '.env'))
+load_dotenv(os.path.join(os.path.dirname(__file__), '..', '.env'))
 
-# GitHub API base URL
 GITHUB_API_BASE = "https://api.github.com"
+
 
 def _get_headers() -> Dict[str, str]:
     """Build request headers, including auth token if available."""
     headers = {"Accept": "application/vnd.github.v3+json"}
-    token = os.getenv("GITHUB_TOKEN")
+    token = (os.getenv("GITHUB_TOKEN") or "").strip()
     if token:
         headers["Authorization"] = f"token {token}"
     return headers
@@ -44,13 +47,14 @@ def _fetch_github_api(url: str, params: Dict = None, cache_key: str = None) -> A
             print(f"[GitHub API] Fetch: {url} | Params: {params} | Status: {response.status_code} | "
                   f"Duration: {duration:.3f}s | Limit: {limit} | Remaining: {remaining} | Reset: {reset}")
             
-            # Detect rate limiting
             if response.status_code == 403 and "rate limit" in response.text.lower():
                 print("Rate Limit Error: GitHub API rate limit exceeded. "
                       "Set a GITHUB_TOKEN in .env to increase your limit.")
                 response.raise_for_status()
 
             response.raise_for_status()
+            if response.status_code == 204 or not response.content:
+                return []
             return response.json()
         except Exception as e:
             print(f"[GitHub API] Error fetching {url}: {e}")
@@ -99,27 +103,24 @@ def _fetch_github_count(url: str, params: Dict = None, cache_key: str = None) ->
                   f"Duration: {duration:.3f}s | Limit: {limit} | Remaining: {remaining} | Reset: {reset}")
             
             response.raise_for_status()
-            
+
             link = response.headers.get("Link")
             if not link:
                 return len(response.json())
-            
-            import re
+
             match = re.search(r'<([^>]+)>;\s*rel="last"', link)
             if match:
-                from urllib.parse import urlparse, parse_qs
                 url_last = match.group(1)
                 parsed = urlparse(url_last)
                 q = parse_qs(parsed.query)
                 page = q.get("page")
                 if page:
                     return int(page[0])
-            
-            # If there's no last, check if there's a next link
+
             match_next = re.search(r'<([^>]+)>;\s*rel="next"', link)
             if match_next:
                 return 2
-                
+
             return len(response.json())
         except Exception as e:
             print(f"[GitHub API Count] Error fetching {url}: {e}")
@@ -164,11 +165,9 @@ def get_closed_prs_count(owner: str, repo: str) -> int:
 
 def run_startup_validation() -> Dict[str, Any]:
     """
-    Performs startup verification of GITHUB_TOKEN and rate limit status.
-    Prints a clear diagnostic report to the console.
+    Perform startup verification of GITHUB_TOKEN and rate limit status.
     """
-    import sys
-    token = os.getenv("GITHUB_TOKEN")
+    token = (os.getenv("GITHUB_TOKEN") or "").strip()
     print("\n" + "="*50)
     print(" GITINTEL STARTUP VALIDATION: GITHUB AUTHENTICATION")
     print("="*50)

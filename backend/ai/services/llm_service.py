@@ -1,24 +1,16 @@
 """
 LLM service — provider abstraction layer.
 
-This is the single entry point for all LLM calls in the application.
-It selects the correct provider based on the PROVIDER environment variable
-and delegates the call. Adding a new provider requires only:
-  1. Creating a new file in ai/providers/
-  2. Adding a case here.
-
-Business logic, prompting strategy, and context building all live in
-ai/services/repo_ai_analysis.py — not here.
+Single entry point for all LLM calls in the application.
 """
 
 import os
 import logging
+import sys
 
 logger = logging.getLogger(__name__)
 
-# Supported provider identifiers
 _PROVIDER_GEMINI = "gemini"
-
 _DEFAULT_PROVIDER = _PROVIDER_GEMINI
 
 
@@ -31,63 +23,58 @@ def generate_llm_response(
     """
     Route an LLM request to the configured provider.
 
-    Args:
-        user_prompt: The data/context prompt for the model.
-        system_prompt: Role/persona instructions for the model.
-        max_tokens: Maximum tokens in the response.
-        temperature: Sampling temperature.
-
-    Returns:
-        Generated text response from the LLM.
-
     Raises:
         RuntimeError: If the provider call fails.
     """
-    # Enforce Gemini as the only active provider
-    provider = os.getenv("PROVIDER", _DEFAULT_PROVIDER).lower().strip()
+    provider = (os.getenv("PROVIDER") or _DEFAULT_PROVIDER).lower().strip()
     if provider != _PROVIDER_GEMINI:
-        logger.warning("Provider '%s' is deprecated/unsupported. Forcing route to Gemini.", provider)
-    
+        logger.warning("Provider '%s' is unsupported; routing to Gemini.", provider)
+
     logger.info("LLM request routed to Gemini provider.")
     from ai.providers.gemini_provider import generate_response
     return generate_response(user_prompt, system_prompt, max_tokens, temperature)
 
 
-def run_gemini_validation():
+def run_gemini_validation() -> bool:
     """
-    Validates Gemini API Key on application startup.
-    Prints status information directly to console.
+    Validate GEMINI_API_KEY on startup without crashing the server if missing or unreachable.
     """
-    import sys
-    print("\n" + "="*50)
+    print("\n" + "=" * 50)
     print(" GITINTEL STARTUP VALIDATION: GEMINI LLM PROVIDER")
-    print("="*50)
+    print("=" * 50)
     sys.stdout.flush()
-    
-    api_key = os.getenv("GEMINI_API_KEY")
+
+    api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
     if not api_key:
-        print("[ERROR] GEMINI_API_KEY is missing in the environment or .env file.")
-        print("[ERROR] AI analysis features will fail.")
-        print("="*50 + "\n")
+        print("[WARNING] GEMINI_API_KEY is missing in the environment or .env file.")
+        print("[WARNING] Non-AI analytics endpoints will run, but AI analysis features will fail.")
+        print("=" * 50 + "\n")
         sys.stdout.flush()
         return False
-        
+
     import google.generativeai as genai
+    from google.api_core.exceptions import PermissionDenied, Unauthenticated
+
     try:
         genai.configure(api_key=api_key)
-        # Attempt to list models to verify the key works
-        models = list(genai.list_models())
-        default_model = os.getenv("MODEL_NAME", "gemini-2.5-flash")
-        
+        next(iter(genai.list_models(page_size=1, request_options={"timeout": 10.0})), None)
+        default_model = (os.getenv("MODEL_NAME") or "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+
         print("[SUCCESS] GEMINI_API_KEY loaded successfully!")
         print(f"[SUCCESS] Gemini connection verified. Default Model: {default_model}")
-        print("="*50 + "\n")
+        print("=" * 50 + "\n")
         sys.stdout.flush()
         return True
-    except Exception as e:
+    except (PermissionDenied, Unauthenticated) as e:
         print("[ERROR] GEMINI_API_KEY is loaded but is INVALID (Authentication Failure).")
         print(f"[ERROR] Gemini API Error: {e}")
-        print("="*50 + "\n")
+        print("=" * 50 + "\n")
+        sys.stdout.flush()
+        return False
+    except Exception as e:
+        print("[WARNING] GEMINI_API_KEY is set, but startup verification could not reach Gemini API.")
+        print(f"[WARNING] Gemini Check Error: {e}")
+        print("=" * 50 + "\n")
         sys.stdout.flush()
         return False
 

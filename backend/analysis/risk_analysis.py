@@ -167,14 +167,17 @@ def compute_activity_risk(commits: List[Dict]) -> Dict:
     if not commits:
         return {"level": "HIGH", "score": 90}
 
-    latest_commit = commits[0]["commit"]["author"]["date"]
+    try:
+        latest_commit = commits[0]["commit"]["author"]["date"]
+    except (KeyError, TypeError, IndexError):
+        return {"level": "HIGH", "score": 90}
 
     score = 30
 
     return {
         "level": get_level(score),
         "score": score,
-        "last_commit": latest_commit
+        "last_commit": latest_commit,
     }
 
 
@@ -266,6 +269,11 @@ def compute_maintainer_load(contributors: List[Dict]) -> Dict:
 
 
 def compute_risk(contributors, prs, issues, commits, actual_open_prs: int = None, actual_open_issues: int = None) -> Dict:
+    contributors = contributors or []
+    prs = prs or []
+    issues = issues or []
+    commits = commits or []
+
     bus = compute_bus_factor_risk(contributors)
     pr = compute_pr_risk(prs, actual_open_prs=actual_open_prs)
     issue = compute_issue_risk(issues, actual_open_issues=actual_open_issues)

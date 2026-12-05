@@ -14,7 +14,11 @@ All new AI flows should use these types instead of raw dicts.
 from __future__ import annotations
 from typing import Any, Dict, List, Optional, Literal
 from pydantic import BaseModel, Field
-from datetime import datetime
+from datetime import datetime, timezone
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
 # -----------------------------------------------------------------------------
@@ -64,7 +68,7 @@ class DashboardSnapshot(BaseModel):
     metrics: Dict[str, Any] = Field(default_factory=dict, description="Top-level KPI values")
     contributor_stats: Dict[str, Any] = Field(default_factory=dict)
     repository_analytics: Dict[str, Any] = Field(default_factory=dict)
-    snapshot_timestamp: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    snapshot_timestamp: str = Field(default_factory=_utc_now_iso)
 
 
 # -----------------------------------------------------------------------------
@@ -89,7 +93,7 @@ class StructuredInsights(BaseModel):
     overall_health_signal: Literal["healthy", "moderate", "at_risk"] = "moderate"
     key_risks: List[str] = Field(default_factory=list)
     key_strengths: List[str] = Field(default_factory=list)
-    computed_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    computed_at: str = Field(default_factory=_utc_now_iso)
 
 
 # -----------------------------------------------------------------------------
@@ -132,7 +136,7 @@ class RetrievalSource(BaseModel):
 class RetrievalContext(BaseModel):
     """Container for all retrieval results that can be injected into context."""
     sources: List[RetrievalSource] = Field(default_factory=list)
-    retrieval_timestamp: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    retrieval_timestamp: str = Field(default_factory=_utc_now_iso)
 
 
 # -----------------------------------------------------------------------------
@@ -145,7 +149,7 @@ class ConversationTurn(BaseModel):
     answer_summary: str   # short, structured summary for memory (not full text)
     referenced_widgets: List[str] = Field(default_factory=list)
     key_insights: List[str] = Field(default_factory=list)
-    timestamp: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    timestamp: str = Field(default_factory=_utc_now_iso)
 
 
 class SessionContext(BaseModel):
@@ -153,5 +157,5 @@ class SessionContext(BaseModel):
     session_id: str
     repository: str
     turns: List[ConversationTurn] = Field(default_factory=list)
-    last_active: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    last_active: str = Field(default_factory=_utc_now_iso)
     accumulated_insights: List[str] = Field(default_factory=list)

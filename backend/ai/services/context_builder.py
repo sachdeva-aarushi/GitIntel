@@ -29,7 +29,6 @@ def build_compact_analysis_summary(
     """
     parts = []
 
-    # 1. Repository Overview
     if repo_metadata:
         parts.append("=== REPOSITORY OVERVIEW ===")
         name = sanitize_user_content(str(repo_metadata.get("full_name", "Unknown")))
@@ -43,7 +42,6 @@ def build_compact_analysis_summary(
         parts.append(f"- Open Issues Count: {repo_metadata.get('open_issues_count', 0)}")
         parts.append("")
 
-    # 2. Health Score & Metrics
     if health_data:
         parts.append("=== HEALTH ANALYSIS ===")
         parts.append(f"- Overall Health Score: {health_data.get('score', 0)}/100 ({health_data.get('status', 'Unknown')})")
@@ -62,7 +60,6 @@ def build_compact_analysis_summary(
                 parts.append(f"  * {dim_name}: {score}")
         parts.append("")
 
-    # 3. Top Risks
     parts.append("=== TOP RISKS ===")
     has_risks = False
     if risk_data and "summary" in risk_data:
@@ -86,7 +83,6 @@ def build_compact_analysis_summary(
         parts.append("- No high or medium risks identified. Repository is stable.")
     parts.append("")
 
-    # 4. Contributor Stats & Workload
     if contributor_data or (health_data and "workload" in health_data):
         parts.append("=== CONTRIBUTOR & WORKLOAD STATS ===")
         if contributor_data:
@@ -94,15 +90,13 @@ def build_compact_analysis_summary(
             parts.append(f"- Top Contributor Share: {contributor_data.get('top_contributor_percentage', 0)}%")
             parts.append(f"- Total Contributors: {len(contributor_data.get('contributors', []))}")
         
-        # Workload (exact maintainer commit share)
         workload = health_data.get("workload", []) if health_data else []
         if workload:
             parts.append("- Maintainer Commit Distribution:")
-            for member in workload[:5]: # Top 5
+            for member in workload[:5]:
                 parts.append(f"  * {member.get('name')}: {member.get('commits')} commits ({member.get('percentage')}%)")
         parts.append("")
 
-    # 5. Dependency Issues / Heatmap
     if health_data and "dependency_heatmap" in health_data:
         parts.append("=== DEPENDENCY ISSUES & HEATMAP ===")
         heatmap = health_data["dependency_heatmap"]
@@ -127,7 +121,6 @@ def build_compact_analysis_summary(
             parts.append("- All analyzed dependencies are healthy and up to date.")
         parts.append("")
 
-    # 6. Structure Overview
     if evolution_data:
         parts.append("=== STRUCTURE OVERVIEW ===")
         parts.append(f"- Total Files: {evolution_data.get('total_files', 'N/A')}")

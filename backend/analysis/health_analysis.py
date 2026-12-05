@@ -10,13 +10,18 @@ def normalize(value, min_val, max_val):
 
 
 def analyze_health(commits, contributors, prs, issues, files=None, actual_open_issues: int = None, actual_open_prs: int = None):
+    commits = commits or []
+    contributors = contributors or []
+    prs = prs or []
+    issues = issues or []
+
     commit_dates = []
 
     for c in commits:
         try:
             date = c["commit"]["author"]["date"]
-            commit_dates.append(pd.to_datetime(date))
-        except:
+            commit_dates.append(pd.to_datetime(date, utc=True))
+        except Exception:
             continue
 
     if not commit_dates:
@@ -57,39 +62,35 @@ def analyze_health(commits, contributors, prs, issues, files=None, actual_open_i
     
     commit_score = normalize(avg_daily, 0, max_daily)
     last_commit = max(commit_dates)
-    days_since = (datetime.now(timezone.utc) - last_commit).days
-    recency_score = 100 * np.exp(-days_since / 30)
+    days_since = max(0, (datetime.now(timezone.utc) - last_commit).days)
+    recency_score = float(100 * np.exp(-days_since / 30))
     contrib_df = pd.DataFrame(contributors)
 
-    if contrib_df.empty or len(contrib_df) == 0:
-        
-        contributor_score = 0
-        top_contributor_pct = 0
+    if contrib_df.empty or "contributions" not in contrib_df.columns or contrib_df["contributions"].sum() <= 0:
+        contributor_score = 0.0
+        top_contributor_pct = 0.0
     else:
         total = contrib_df["contributions"].sum()
         contrib_df["pct"] = contrib_df["contributions"] / total * 100
-
-        top_contributor_pct = contrib_df.iloc[0]["pct"]
-
-        contributor_score = max(0, 100 - top_contributor_pct)
+        top_contributor_pct = float(contrib_df.iloc[0]["pct"])
+        contributor_score = max(0.0, 100.0 - top_contributor_pct)
 
     merge_times = []
-    avg_merge = 0
+    avg_merge = 0.0
 
     for pr in prs:
         if pr.get("merged_at"):
-            created = pd.to_datetime(pr["created_at"])
-            merged = pd.to_datetime(pr["merged_at"])
+            created = pd.to_datetime(pr["created_at"], utc=True)
+            merged = pd.to_datetime(pr["merged_at"], utc=True)
             diff = (merged - created).total_seconds() / 3600
             merge_times.append(diff)
 
     if merge_times:
-        avg_merge = np.mean(merge_times)
-
+        avg_merge = float(np.mean(merge_times))
         pr_score = normalize(avg_merge, min(merge_times), max(merge_times))
-        pr_score = 100 - pr_score 
+        pr_score = 100.0 - pr_score
     else:
-        pr_score = 50
+        pr_score = 50.0
 
     # Counts
     open_issues = actual_open_issues if actual_open_issues is not None else sum(1 for i in issues if i["state"] == "open")
@@ -116,7 +117,7 @@ def analyze_health(commits, contributors, prs, issues, files=None, actual_open_i
         issue_score
     ]
 
-    final_score = round(np.mean(scores), 2)
+    final_score = round(float(np.mean(scores)), 2)
 
     if final_score >= 75:
         status = "Healthy"
@@ -126,19 +127,19 @@ def analyze_health(commits, contributors, prs, issues, files=None, actual_open_i
         status = "Risky"
 
     dimension_scores = {
-        "commit_frequency": round(commit_score, 2),
-        "recency": round(recency_score, 2),
-        "contributors": round(contributor_score, 2),
-        "pr_speed": round(pr_score, 2),
-        "issues": round(issue_score, 2)
+        "commit_frequency": round(float(commit_score), 2),
+        "recency": round(float(recency_score), 2),
+        "contributors": round(float(contributor_score), 2),
+        "pr_speed": round(float(pr_score), 2),
+        "issues": round(float(issue_score), 2),
     }
 
     health_distribution = {
-        "maintenance": round(commit_score / 5, 2),
-        "stability": round(recency_score / 5, 2),
-        "contributors": round(contributor_score / 5, 2),
-        "security": round(issue_score / 5, 2),
-        "efficiency": round(pr_score / 5, 2)
+        "maintenance": round(float(commit_score) / 5, 2),
+        "stability": round(float(recency_score) / 5, 2),
+        "contributors": round(float(contributor_score) / 5, 2),
+        "security": round(float(issue_score) / 5, 2),
+        "efficiency": round(float(pr_score) / 5, 2),
     }
 
     risks = []
@@ -168,7 +169,7 @@ def analyze_health(commits, contributors, prs, issues, files=None, actual_open_i
         })
 
     # Create timeline data
-    df["month"] = df["date"].dt.to_period("M")
+    df["month"] = df["date"].dt.tz_convert(None).dt.to_period("M")
     monthly_commits = df.groupby("month").size()
 
     timeline = []
@@ -208,35 +209,33 @@ def analyze_health(commits, contributors, prs, issues, files=None, actual_open_i
         files = [{"path": "main.py"}]
 
     heatmap = []
-    for idx, f_item in enumerate(files):
+    # Cap heatmap entries to prevent unbounded memory/payload growth on large repositories
+    for idx, f_item in enumerate(files[:200]):
         path = f_item.get("path", f"file_{idx}.py")
         path_hash = sum(ord(char) for char in path)
         val = (path_hash + int(final_score)) % 100
         if val < final_score * 0.7:
-            status = "current"
+            dep_status = "current"
         elif val < final_score * 0.85:
-            status = "patch"
+            dep_status = "patch"
         elif val < final_score * 0.95:
-            status = "minor"
+            dep_status = "minor"
         else:
-            status = "major"
-            
+            dep_status = "major"
+
         heatmap.append({
             "name": path,
-            "status": status
+            "status": dep_status,
         })
 
-
-    top_contributors = contrib_df.head(5)
-
     workload = []
-
-    if not top_contributors.empty:
+    if not contrib_df.empty and "pct" in contrib_df.columns:
+        top_contributors = contrib_df.head(5)
         for _, row in top_contributors.iterrows():
             workload.append({
                 "name": row["login"],
                 "commits": int(row["contributions"]),
-                "percentage": round(row["pct"], 2)
+                "percentage": round(float(row["pct"]), 2),
             })
 
     return {

@@ -1,20 +1,13 @@
 """
 AI-powered repository analysis orchestrator.
 
-This is the main business logic service for AI narration.
-It coordinates the flow:
-    GitHub API â†’ Deterministic Analyzers â†’ Context Builder â†’ LLM â†’ Narrated Insights
-
-RULES:
-- All GitHub API fetches are grouped here (single point of fetch per request).
-- Existing analyzers are called but NEVER modified.
-- AI layer only interprets â€” it does not replace analytics.
-- LLM calls go through llm_service (not directly to a provider).
+Coordinates: GitHub API -> Deterministic Analyzers -> Context Builder -> LLM.
 """
 
 import logging
+import os
 from datetime import datetime, timezone
-from typing import Dict, Any
+from typing import Any, Dict, Tuple
 
 from services.github_service import (
     get_commits,
@@ -29,19 +22,15 @@ from services.github_service import (
 from analysis.health_analysis import analyze_health
 from analysis.contributor_analysis import analyze_contributors
 from analysis.risk_analysis import compute_risk
-from analysis.evolution_analysis import summarize_repository, analyze_repo_structure, extract_tech_stack
+from analysis.evolution_analysis import summarize_repository, analyze_repo_structure
 
 from ai.services.context_builder import build_context
 from ai.services.llm_service import generate_llm_response
 from ai.utils.prompt_loader import load_prompt, load_system_prompt
-
 from ai.core.orchestrator import AIOrchestrator
-from ai.utils.prompt_loader import load_system_prompt
-from ai.memory.session_memory import session_store
 
 logger = logging.getLogger(__name__)
 
-# NEW ARCHITECTURE: Authoritative GitIntel Repository Intelligence Analyst system prompt.
 try:
     _SYSTEM_PROMPT = load_system_prompt("analyst")
 except Exception:
@@ -52,29 +41,36 @@ except Exception:
     )
 
 
-def analyze_repository_ai(owner: str, repo: str) -> Dict[str, Any]:
-    """
-    Perform AI-narrated analysis of a GitHub repository.
+def _get_int_env(name: str, default: int) -> int:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        logger.warning("Invalid integer for %s='%s'; using default %d", name, raw, default)
+        return default
 
-    Fetches raw data once, runs all deterministic analyzers, builds a
-    compressed context, and asks the LLM to narrate the findings.
 
-    Args:
-        owner: Repository owner (GitHub username or org).
-        repo: Repository name.
+def _get_float_env(name: str, default: float) -> float:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        logger.warning("Invalid float for %s='%s'; using default %s", name, raw, default)
+        return default
 
-    Returns:
-        Dict with keys: owner, repo, ai_summary, analysis_timestamp, model_used.
 
-    Raises:
-        ValueError: If the repository cannot be found or data is insufficient.
-        RuntimeError: If the LLM call fails.
-    """
-    logger.info("Starting AI analysis for %s/%s", owner, repo)
+def _get_model_name() -> str:
+    return (os.getenv("MODEL_NAME") or "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
 
-    # ------------------------------------------------------------------
-    # Step 1: Fetch all raw data in one place (no duplicate fetching).
-    # ------------------------------------------------------------------
+
+def _collect_repository_analytics(
+    owner: str, repo: str
+) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+    """Fetch GitHub repository data once and run all deterministic analyzers."""
     try:
         commits = get_commits(owner, repo) or []
         contributors = get_contributors(owner, repo) or []
@@ -83,19 +79,17 @@ def analyze_repository_ai(owner: str, repo: str) -> Dict[str, Any]:
         repo_metadata = get_repo_metadata(owner, repo)
     except Exception as e:
         logger.error("Failed to fetch data for %s/%s: %s", owner, repo, e)
-        raise ValueError(f"Could not fetch repository data for {owner}/{repo}: {e}")
+        raise ValueError(f"Could not fetch repository data for {owner}/{repo}: {e}") from e
 
     if not repo_metadata:
         raise ValueError(f"Repository {owner}/{repo} not found or is inaccessible.")
 
-    # Get canonical owner and repo in case of redirects
     canonical_owner, canonical_repo = owner, repo
-    if repo_metadata and "full_name" in repo_metadata:
+    if "full_name" in repo_metadata:
         parts = repo_metadata["full_name"].split("/")
         if len(parts) == 2:
             canonical_owner, canonical_repo = parts[0], parts[1]
 
-    # Fetch structure data separately â€” these are optional for the AI context.
     languages = {}
     structure = {"total_files": 0, "total_folders": 0}
     try:
@@ -105,30 +99,26 @@ def analyze_repository_ai(owner: str, repo: str) -> Dict[str, Any]:
     except Exception:
         logger.warning("Could not fetch language/structure data for %s/%s", canonical_owner, canonical_repo)
 
-    # Fetch actual open PRs count and calculate open issues count
     actual_open_prs = get_open_prs_count(canonical_owner, canonical_repo)
-    open_issues_and_prs = repo_metadata.get("open_issues_count", 0) if repo_metadata else 0
+    open_issues_and_prs = repo_metadata.get("open_issues_count", 0)
     actual_open_issues = max(0, open_issues_and_prs - actual_open_prs)
 
-    # ------------------------------------------------------------------
-    # Step 2: Run deterministic analyzers (source of truth â€” untouched).
-    # ------------------------------------------------------------------
     health_data = analyze_health(
-        commits, 
-        contributors, 
-        pull_requests, 
-        issues, 
-        actual_open_issues=actual_open_issues, 
-        actual_open_prs=actual_open_prs
+        commits,
+        contributors,
+        pull_requests,
+        issues,
+        actual_open_issues=actual_open_issues,
+        actual_open_prs=actual_open_prs,
     )
     contributor_data = analyze_contributors(contributors) if contributors else {}
     risk_data = compute_risk(
-        contributors, 
-        pull_requests, 
-        issues, 
-        commits, 
-        actual_open_prs=actual_open_prs, 
-        actual_open_issues=actual_open_issues
+        contributors,
+        pull_requests,
+        issues,
+        commits,
+        actual_open_prs=actual_open_prs,
+        actual_open_issues=actual_open_issues,
     )
     evolution_data = summarize_repository(
         metadata=repo_metadata,
@@ -140,9 +130,23 @@ def analyze_repository_ai(owner: str, repo: str) -> Dict[str, Any]:
         actual_open_issues=actual_open_issues,
     )
 
-    # ------------------------------------------------------------------
-    # Step 3: Build compressed AI context from analyzer outputs.
-    # ------------------------------------------------------------------
+    return repo_metadata, health_data, contributor_data, risk_data, evolution_data
+
+
+def analyze_repository_ai(owner: str, repo: str) -> Dict[str, Any]:
+    """
+    Perform AI-narrated analysis of a GitHub repository.
+
+    Raises:
+        ValueError: If the repository cannot be found or data is insufficient.
+        RuntimeError: If the LLM call fails.
+    """
+    logger.info("Starting AI analysis for %s/%s", owner, repo)
+
+    repo_metadata, health_data, contributor_data, risk_data, evolution_data = _collect_repository_analytics(
+        owner, repo
+    )
+
     context = build_context(
         health_data=health_data,
         contributor_data=contributor_data,
@@ -151,21 +155,14 @@ def analyze_repository_ai(owner: str, repo: str) -> Dict[str, Any]:
         repo_metadata=repo_metadata,
     )
 
-    # ------------------------------------------------------------------
-    # Step 4: Load prompt template and render with context.
-    # ------------------------------------------------------------------
     prompt_template = load_prompt("repo_summary")
     user_prompt = prompt_template.format(repo_data=context)
 
-    # ------------------------------------------------------------------
-    # Step 5: Call LLM through the service abstraction (not directly).
-    # ------------------------------------------------------------------
-    import os
     ai_summary = generate_llm_response(
         user_prompt=user_prompt,
         system_prompt=_SYSTEM_PROMPT,
-        max_tokens=int(os.getenv("MAX_TOKENS", "1024")),
-        temperature=float(os.getenv("TEMPERATURE", "0.3")),
+        max_tokens=_get_int_env("MAX_TOKENS", 1024),
+        temperature=_get_float_env("TEMPERATURE", 0.3),
     )
 
     logger.info("AI analysis complete for %s/%s", owner, repo)
@@ -175,85 +172,27 @@ def analyze_repository_ai(owner: str, repo: str) -> Dict[str, Any]:
         "repo": repo,
         "ai_summary": ai_summary,
         "analysis_timestamp": datetime.now(timezone.utc).isoformat(),
-        "model_used": os.getenv("MODEL_NAME", "gemini-2.5-flash"),
+        "model_used": _get_model_name(),
     }
 
 
-def ask_repository_question_ai(owner: str, repo: str, question: str, dashboard_context: dict | None = None, session_id: str | None = None) -> Dict[str, Any]:
-    """
-    Answer a specific user question about a repository using its metrics.
-    """
+def ask_repository_question_ai(
+    owner: str,
+    repo: str,
+    question: str,
+    dashboard_context: dict | None = None,
+    session_id: str | None = None,
+) -> Dict[str, Any]:
+    """Answer a user question about a repository using its deterministic metrics."""
     logger.info("Answering AI question for %s/%s: %s", owner, repo, question[:50])
 
-    try:
-        commits = get_commits(owner, repo) or []
-        contributors = get_contributors(owner, repo) or []
-        pull_requests = get_pull_requests(owner, repo) or []
-        issues = get_issues(owner, repo) or []
-        repo_metadata = get_repo_metadata(owner, repo)
-    except Exception as e:
-        logger.error("Failed to fetch data for %s/%s: %s", owner, repo, e)
-        raise ValueError(f"Could not fetch repository data for {owner}/{repo}: {e}")
-
-    if not repo_metadata:
-        raise ValueError(f"Repository {owner}/{repo} not found or is inaccessible.")
-
-    # Get canonical owner and repo in case of redirects
-    canonical_owner, canonical_repo = owner, repo
-    if repo_metadata and "full_name" in repo_metadata:
-        parts = repo_metadata["full_name"].split("/")
-        if len(parts) == 2:
-            canonical_owner, canonical_repo = parts[0], parts[1]
-
-    languages = {}
-    structure = {"total_files": 0, "total_folders": 0}
-    try:
-        languages = get_repo_languages(canonical_owner, canonical_repo) or {}
-        tree = get_repo_tree(canonical_owner, canonical_repo)
-        structure = analyze_repo_structure(tree)
-    except Exception:
-        pass
-
-    # Fetch actual open PRs count and calculate open issues count
-    actual_open_prs = get_open_prs_count(canonical_owner, canonical_repo)
-    open_issues_and_prs = repo_metadata.get("open_issues_count", 0) if repo_metadata else 0
-    actual_open_issues = max(0, open_issues_and_prs - actual_open_prs)
-
-    health_data = analyze_health(
-        commits, 
-        contributors, 
-        pull_requests, 
-        issues, 
-        actual_open_issues=actual_open_issues, 
-        actual_open_prs=actual_open_prs
-    )
-    contributor_data = analyze_contributors(contributors) if contributors else {}
-    risk_data = compute_risk(
-        contributors, 
-        pull_requests, 
-        issues, 
-        commits, 
-        actual_open_prs=actual_open_prs, 
-        actual_open_issues=actual_open_issues
-    )
-    evolution_data = summarize_repository(
-        metadata=repo_metadata,
-        languages=languages,
-        structure=structure,
-        pull_requests=pull_requests,
-        issues=issues,
-        actual_open_prs=actual_open_prs,
-        actual_open_issues=actual_open_issues,
+    repo_metadata, health_data, contributor_data, risk_data, evolution_data = _collect_repository_analytics(
+        owner, repo
     )
 
-    # ------------------------------------------------------------------
-    # NEW ARCHITECTURE PATH (v2) — Dashboard Snapshot + Structured Intelligence + Orchestrator
-    # ------------------------------------------------------------------
     orchestrator_used = False
     try:
-        from ai.core.orchestrator import AIOrchestrator
         orchestrator = AIOrchestrator()
-
         package = orchestrator.build_context_package(
             owner=owner,
             repo=repo,
@@ -268,22 +207,19 @@ def ask_repository_question_ai(owner: str, repo: str, question: str, dashboard_c
         )
         user_prompt = orchestrator.render_prompt(package)
 
-        import os
         answer = generate_llm_response(
             user_prompt=user_prompt,
             system_prompt=_SYSTEM_PROMPT,
-            max_tokens=int(os.getenv("MAX_TOKENS", "1536")),
-            temperature=float(os.getenv("TEMPERATURE", "0.25")),
+            max_tokens=_get_int_env("MAX_TOKENS", 1536),
+            temperature=_get_float_env("TEMPERATURE", 0.25),
         )
 
         orchestrator.record_turn(session_id, package, answer)
         orchestrator_used = True
 
     except Exception as exc:
-        # Graceful degradation to the original simple flow
         logger.warning("Orchestrator path failed, falling back: %s", exc)
-        from ai.services.context_builder import build_context as legacy_build_context
-        context = legacy_build_context(
+        context = build_context(
             health_data=health_data,
             contributor_data=contributor_data,
             risk_data=risk_data,
@@ -295,24 +231,19 @@ def ask_repository_question_ai(owner: str, repo: str, question: str, dashboard_c
             f"User Question:\n{question}\n\n"
             "Answer using the repository metrics. Reference visible charts when the question mentions them."
         )
-        import os
         answer = generate_llm_response(
             user_prompt=user_prompt,
             system_prompt=_SYSTEM_PROMPT,
-            max_tokens=int(os.getenv("MAX_TOKENS", "1024")),
-            temperature=float(os.getenv("TEMPERATURE", "0.3")),
+            max_tokens=_get_int_env("MAX_TOKENS", 1024),
+            temperature=_get_float_env("TEMPERATURE", 0.3),
         )
 
-    result = {
+    return {
         "owner": owner,
         "repo": repo,
         "question": question,
         "answer": answer,
-        "model_used": os.getenv("MODEL_NAME", "gemini-2.5-flash"),
+        "model_used": _get_model_name(),
+        "architecture": "v2_orchestrator" if orchestrator_used else "legacy_fallback",
     }
-    if orchestrator_used:
-        result["architecture"] = "v2_orchestrator"
-    else:
-        result["architecture"] = "legacy_fallback"
-    return result
 
