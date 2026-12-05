@@ -2,6 +2,7 @@ import { useState, lazy, Suspense } from 'react';
 import { useNavigate } from 'react-router-dom';
 import '../components/home/Home.css';
 
+import HomeNavbar        from '../components/home/HomeNavbar';
 import HeroSection       from '../components/home/HeroSection';
 import FeaturesSection   from '../components/home/FeaturesSection';
 import HowItWorks        from '../components/home/HowItWorks';
@@ -29,6 +30,8 @@ function Home() {
             <Suspense fallback={null}>
                 <OrnamentalDust />
             </Suspense>
+
+            <HomeNavbar />
 
             <HeroSection
                 owner={owner} repo={repo}
